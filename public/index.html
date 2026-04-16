@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PCI Audit Agent | Live Dashboard</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background-color: #0c0c0e;
+            color: #e2e2e2;
+        }
+        .glass {
+            background: rgba(255, 255, 255, 0.03);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+        }
+        .gradient-text {
+            background: linear-gradient(135deg, #60a5fa 0%, #a855f7 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 8px;
+        }
+        .finding-card {
+            transition: transform 0.2s ease, border-color 0.2s ease;
+        }
+        .finding-card:hover {
+            transform: translateY(-2px);
+            border-color: rgba(168, 85, 247, 0.4);
+        }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #333; border-radius: 10px; }
+    </style>
+</head>
+<body class="p-6 md:p-12 min-h-screen">
+    <div class="max-w-7xl mx-auto">
+        <!-- Header -->
+        <header class="flex flex-col md:flex-row justify-between items-start md:items-center mb-12 gap-6">
+            <div>
+                <h1 class="text-4xl font-bold gradient-text mb-2">PCI Audit Agent</h1>
+                <p class="text-gray-400 font-medium tracking-wide uppercase text-xs">Autonomous Security Page Discovery</p>
+            </div>
+            <div class="flex gap-3">
+                <input type="text" id="targetUrl" placeholder="Enter target URL (e.g. https://example.com)" class="bg-white/5 border border-white/10 rounded-xl px-4 py-3 w-80 focus:outline-none focus:ring-2 focus:ring-purple-500 transition-all">
+                <button onclick="startScan()" id="scanBtn" class="bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-semibold px-8 py-3 rounded-xl transition-all shadow-lg shadow-purple-500/20 active:scale-95">
+                    Start Audit
+                </button>
+            </div>
+        </header>
+
+        <!-- Stats Overview -->
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-12">
+            <div class="glass p-6 rounded-2xl">
+                <p class="text-gray-400 text-sm mb-1">Status</p>
+                <div class="flex items-center">
+                    <span id="statusDot" class="status-dot bg-gray-500"></span>
+                    <h3 id="currentPhase" class="text-xl font-bold">Idle</h3>
+                </div>
+            </div>
+            <div class="glass p-6 rounded-2xl">
+                <p class="text-gray-400 text-sm mb-1">Visited</p>
+                <h3 id="visitedCount" class="text-3xl font-bold">0</h3>
+            </div>
+            <div class="glass p-6 rounded-2xl">
+                <p class="text-gray-400 text-sm mb-1">Queued</p>
+                <h3 id="queuedCount" class="text-3xl font-bold">0</h3>
+            </div>
+            <div class="glass p-6 rounded-2xl">
+                <p class="text-gray-400 text-sm mb-1">Findings</p>
+                <h3 id="findingCount" class="text-3xl font-bold text-red-400">0</h3>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- Findings List -->
+            <div class="lg:col-span-2 space-y-6">
+                <h2 class="text-2xl font-bold mb-4 flex items-center gap-2">
+                    <span class="w-2 h-8 bg-purple-500 rounded-full"></span>
+                    Detection Findings
+                </h2>
+                <div id="findingsList" class="space-y-4 max-h-[800px] overflow-y-auto pr-2">
+                    <!-- Findings will be injected here -->
+                    <div class="text-gray-500 italic">No findings yet. Start a scan to begin discovery.</div>
+                </div>
+            </div>
+
+            <!-- Dashboard Sidebar (Queue/Logs) -->
+            <div class="space-y-8">
+                <div>
+                    <h2 class="text-xl font-bold mb-4">Navigation Trail</h2>
+                    <div id="logs" class="glass p-4 rounded-2xl h-[400px] overflow-y-auto text-sm font-mono space-y-2">
+                        <div class="text-gray-500">// System initialized...</div>
+                    </div>
+                </div>
+                <div>
+                    <h2 class="text-xl font-bold mb-4">Error Log</h2>
+                    <div id="errors" class="glass p-4 rounded-2xl h-[200px] overflow-y-auto text-sm text-red-300 font-mono space-y-2">
+                        <!-- Errors will be injected here -->
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        let state = {};
+
+        socket.on('state_update', (data) => {
+            state = data;
+            updateUI();
+        });
+
+        socket.on('scan_complete', () => {
+            alert('Scan completed successfully!');
+            document.getElementById('scanBtn').disabled = false;
+        });
+
+        async function startScan() {
+            const url = document.getElementById('targetUrl').value;
+            if (!url) return alert('Please enter a target URL');
+
+            document.getElementById('scanBtn').disabled = true;
+            document.getElementById('findingsList').innerHTML = '';
+            
+            try {
+                const response = await fetch('/api/scan', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url })
+                });
+                const result = await response.json();
+                if (result.error) alert(result.error);
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        function updateUI() {
+            document.getElementById('currentPhase').innerText = state.current_phase || 'Idle';
+            document.getElementById('visitedCount').innerText = state.visited_urls.length || 0;
+            document.getElementById('queuedCount').innerText = state.queued_urls.length || 0;
+            document.getElementById('findingCount').innerText = state.payment_findings.length || 0;
+
+            const dot = document.getElementById('statusDot');
+            if (state.current_phase === 'INITIALIZATION') dot.className = 'status-dot bg-blue-500 animate-pulse';
+            else if (state.current_phase.includes('CRAWL')) dot.className = 'status-dot bg-yellow-500 animate-pulse';
+            else if (state.current_phase === 'REPORT_GENERATION') dot.className = 'status-dot bg-green-500';
+            else dot.className = 'status-dot bg-gray-500';
+
+            // Findings
+            const list = document.getElementById('findingsList');
+            if (state.payment_findings && state.payment_findings.length > 0) {
+                list.innerHTML = state.payment_findings.map(f => `
+                    <div class="glass p-6 rounded-2xl finding-card border-l-4 ${f.priority === 'Verified' ? 'border-l-blue-500' : 'border-l-red-500'}">
+                        <div class="flex justify-between items-start mb-4">
+                            <div>
+                                <h4 class="font-bold text-lg">${f.url}</h4>
+                                <div class="flex gap-2 mt-2">
+                                    <span class="px-2 py-0.5 rounded bg-white/10 text-xs font-bold uppercase text-gray-400">Depth ${f.depth}</span>
+                                    <span class="px-2 py-0.5 rounded bg-purple-500/20 text-xs font-bold uppercase text-purple-400">${f.method}</span>
+                                    <span class="px-2 py-0.5 rounded ${f.priority === 'Verified' ? 'bg-blue-500/20 text-blue-400' : 'bg-red-500/20 text-red-400'} text-xs font-bold uppercase">${f.priority}</span>
+                                </div>
+                            </div>
+                            <button class="text-gray-500 hover:text-white transition-colors" onclick="window.open('${f.url}', '_blank')">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
+                            </button>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div class="space-y-2">
+                                <p class="text-sm text-gray-400">Reasoning:</p>
+                                <p class="text-sm italic">${f.details.llm_analysis ? f.details.llm_analysis.reasoning : 'Heuristic match detected cardinal patterns.'}</p>
+                            </div>
+                            <div>
+                                <img src="/screenshots/${f.screenshot.split(/[\\\/]/).pop()}" class="rounded-lg border border-white/5 shadow-2xl cursor-pointer hover:scale-[1.02] transition-transform" onclick="window.open(this.src, '_blank')">
+                            </div>
+                        </div>
+                    </div>
+                `).join('');
+            }
+
+            // Logs
+            const logList = document.getElementById('logs');
+            if (state.audit_logs) {
+                logList.innerHTML = state.audit_logs.map(log => `
+                    <div class="border-b border-white/5 pb-1">
+                        <span class="text-blue-400 text-[10px]">${log.timestamp.split('T')[1].split('.')[0]}</span>
+                        <span class="text-purple-400 font-bold text-[10px] ml-2">${log.action}</span>
+                        <p class="text-[10px] text-gray-500 truncate">${log.url || ''}</p>
+                        <p class="text-[10px] text-green-400">${log.result}</p>
+                    </div>
+                `).reverse().join('');
+            }
+
+            // Errors
+            const errorList = document.getElementById('errors');
+            if (state.errors) {
+                errorList.innerHTML = state.errors.map(e => `
+                    <div class="border-b border-white/5 pb-2">
+                        <span class="text-red-400 uppercase text-[10px] font-bold">[${e.type}]</span>
+                        <p class="text-xs truncate">${e.url || ''}</p>
+                        <p class="text-[10px] text-gray-500">${e.message}</p>
+                    </div>
+                `).join('');
+            }
+        }
+    </script>
+</body>
+</html>

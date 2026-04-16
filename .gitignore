@@ -1,0 +1,8 @@
+node_modules
+.env
+screenshots/*.png
+logs/*.log
+logs/*.json
+audit_state.json
+reports/*.html
+.DS_Store
